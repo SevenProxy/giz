@@ -1,15 +1,14 @@
-//! Leitura do filesystem.
+//! Filesystem reads.
 //!
-//! Lição de memória: uma listagem é um "lote" de dados com um único dono.
-//! Todos os `name` e metadados são alocados no mesmo ArenaAllocator e morrem
-//! juntos num único `deinit`/`reset`. Não existe free individual.
+//! A listing is one batch of data with a single owner: every name and its
+//! metadata live in the same arena and die together on `deinit`/`reset`.
 
 const std = @import("std");
 
 const Io = std.Io;
 
 pub const Entry = struct {
-    /// Dono: a arena passada para `list`. Nunca guarde isso sem a arena viva.
+    /// Owned by the arena passed to `list`; never keep it without the arena.
     name: []const u8,
     kind: Io.File.Kind,
     size: u64,
@@ -19,16 +18,15 @@ pub const Entry = struct {
 pub fn lessThan(_: void, a: Entry, b: Entry) bool {
     const a_dir = a.kind == .directory;
     const b_dir = b.kind == .directory;
-    if (a_dir != b_dir) return a_dir; // diretórios primeiro
+    if (a_dir != b_dir) return a_dir; // directories first
     return std.mem.lessThan(u8, a.name, b.name);
 }
 
-/// Lista `dir_path` usando `arena` como dono de toda a memória devolvida.
+/// Lists `dir_path`, with `arena` owning every returned allocation.
 ///
-/// O slice retornado é válido enquanto a arena não for resetada/liberada.
-/// O `ArrayList` local só guarda ponteiro/capacidade; ao retornar apenas
-/// `.items`, o controle da capacidade some, mas isso é intencional: com arena,
-/// liberar um itemindividual é um no-op — a arena é a única dona.
+/// The slice stays valid until the arena is reset or freed. Returning only
+/// `.items` drops the capacity bookkeeping on purpose: individual frees are
+/// no-ops with an arena.
 pub fn list(arena: std.mem.Allocator, io: Io, dir_path: []const u8) ![]Entry {
     var dir = try Io.Dir.openDirAbsolute(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
@@ -40,14 +38,14 @@ pub fn list(arena: std.mem.Allocator, io: Io, dir_path: []const u8) ![]Entry {
     while (try it.next(io)) |raw| {
         if (std.mem.eql(u8, raw.name, ".") or std.mem.eql(u8, raw.name, "..")) continue;
 
-        // `raw.name` aponta para o buffer interno do iterador e é inválido
-        // no próximo `next`. Copiar para a arena dá a ele vida estável.
+        // `raw.name` borrows the iterator's internal buffer and is invalidated
+        // by the next `next`. Copying it into the arena makes it stable.
         const name = try arena.dupe(u8, raw.name);
 
         var size: u64 = 0;
         var mtime_ns: i96 = 0;
-        // Um arquivo pode morrer entre `next` e `stat`; não queremos derrubar
-        // o app por causa disso. Metadados ausentes viram zero.
+        // A file may disappear between `next` and `stat`; missing metadata
+        // becomes zero rather than crashing the app.
         if (dir.statFile(io, name, .{ .follow_symlinks = false })) |st| {
             size = st.size;
             mtime_ns = st.mtime.toNanoseconds();
@@ -61,12 +59,12 @@ pub fn list(arena: std.mem.Allocator, io: Io, dir_path: []const u8) ![]Entry {
         });
     }
 
-    // Ordena in-place: O(1) memória extra, sem allocator.
+    // Sort in place: O(1) extra memory, no allocator.
     std.mem.sort(Entry, items.items, {}, lessThan);
     return items.items;
 }
 
-/// Formata tamanho num buffer do chamador: zero alocação por frame.
+/// Formats a size into the caller's buffer: zero allocation per frame.
 pub fn formatSize(buf: []u8, size: u64) []const u8 {
     const units = [_][]const u8{ "B", "K", "M", "G", "T" };
     var value: f64 = @floatFromInt(size);
@@ -101,8 +99,8 @@ test "list: ordena diretórios primeiro e nomes em seguida" {
     try std.testing.expectEqualStrings("b.txt", entries[2].name);
     try std.testing.expectEqual(@as(u64, 3), entries[1].size);
 
-    // Reset com reuso de capacidade: a segunda listagem não aloca blocos
-    // novos na arena depois da primeira (bom para navegação repetida).
+    // Reset with retained capacity: the second listing reuses the arena
+    // instead of allocating new blocks.
     _ = arena.reset(.retain_capacity);
     const again = try list(arena.allocator(), io, path_buf[0..path_len]);
     try std.testing.expectEqual(@as(usize, 3), again.len);

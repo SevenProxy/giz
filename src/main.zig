@@ -1,10 +1,10 @@
-//! giz — um explorador de arquivos de terminal escrito em Zig.
+//! giz — a terminal file explorer written in Zig.
 //!
-//! Donos de memória, resumo:
-//!  - `init.arena`: vive até o processo acabar (args de linha de comando).
-//!  - `init.gpa`: usado como backing allocator da arena da listagem, que é
-//!    explicitamente liberada no `defer app.deinit()`.
-//!  - buffers fixos na stack: path, status, preview, writer/reader de I/O.
+//! Memory owners:
+//!  - `init.arena`: lives until the process exits (command-line arguments).
+//!  - `init.gpa`: backing allocator for the listing arena, released by
+//!    `defer app.deinit()`.
+//!  - fixed stack buffers: path, status, preview, and I/O.
 
 const std = @import("std");
 
@@ -38,13 +38,13 @@ pub fn main(init: std.process.Init) !void {
     var raw = try terminal.RawMode.enter(stdin_file.handle);
     defer raw.exit();
 
-    try w.writeAll("\x1b[?1049h\x1b[2J"); // tela alternativa
+    try w.writeAll("\x1b[?1049h\x1b[2J"); // alternate screen
     defer {
         w.writeAll("\x1b[?25h\x1b[?1049l") catch {};
         out.flush() catch {};
     }
 
-    // `Input` tem buffer próprio apontado pelo leitor: nunca copiar este struct.
+    // `Input` owns the buffer its reader points at; never copy this struct.
     var input: terminal.Input = undefined;
     input.init(stdin_file, io);
 

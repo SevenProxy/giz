@@ -1,10 +1,10 @@
-//! Estado da aplicação e navegação.
+//! Application state and navigation.
 //!
-//! Lição de memória: existem três lifetimes diferentes aqui.
-//!  1. `path_buf` — array fixo na stack do App, nunca aloca; path atual.
-//!  2. `listing_arena` — dona dos nomes/metadados da listagem atual. No
-//!     `reload` fazemos `reset(.retain_capacity)`: memória antiga é reaproveitada.
-//!  3. `status_buf`/`preview_buf` — buffers fixos, sem alocação por tecla.
+//! Three distinct lifetimes live here:
+//!  1. `path_buf` — fixed array on the App stack, never allocated.
+//!  2. `listing_arena` — owns the current names and metadata; `reload` resets
+//!     it with `.retain_capacity` to reuse memory.
+//!  3. `status_buf`/`preview_buf` — fixed buffers, no per-key allocation.
 
 const std = @import("std");
 
@@ -76,9 +76,8 @@ pub const App = struct {
         }
     }
 
-    /// Toda a memória da listagem anterior é liberada de uma vez. O
-    /// `retain_capacity` evita new syscalls de mmap quando o diretório tem
-    /// tamanho parecido com o anterior.
+    /// Frees the previous listing in one step; `retain_capacity` avoids fresh
+    /// mmap syscalls when the next directory is a similar size.
     fn reload(self: *App, io: Io) !void {
         _ = self.listing_arena.reset(.retain_capacity);
         self.entries = fs.list(self.listing_arena.allocator(), io, self.cwd()) catch |err| {
@@ -115,14 +114,14 @@ pub const App = struct {
         var file = dir.openFile(io, entry.name, .{}) catch return;
         defer file.close(io);
 
-        // O File.Reader também aponta para o próprio buffer: mantemos o struct
-        // fixo na stack e só usamos a `interface` por referência.
+        // `File.Reader` also points at its own buffer: keep the struct on the
+        // stack and use only its `interface` by reference.
         var read_buf: [1024]u8 = undefined;
         var reader = file.reader(io, &read_buf);
         var bufs = [1][]u8{self.preview_buf[0..]};
         self.preview_len = reader.interface.readVec(&bufs) catch 0;
 
-        // Sanitiza in-place: bytes de controle viram '.', sem segundo buffer.
+        // Sanitize in place: control bytes become '.', no second buffer.
         for (self.preview_buf[0..self.preview_len]) |*b| {
             if (b.* == '\n' or b.* == '\t') continue;
             if (b.* < 0x20 or b.* == 0x7f) b.* = '.';
@@ -155,8 +154,8 @@ pub const App = struct {
             return;
         }
 
-        // Nunca concatenar escrevendo no mesmo buffer que estamos lendo.
-        // O path novo é montado em um buffer temporário e só depois copiado.
+        // Build the next path in a temporary buffer; never append into the
+        // buffer being read.
         var next_buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const base = self.cwd();
         const sep = if (base.len > 0 and base[base.len - 1] == Io.Dir.path.sep) "" else Io.Dir.path.sep_str;
@@ -226,7 +225,7 @@ test "App: entra em diretório, volta e carrega preview sem vazar" {
     var app = try App.init(std.testing.allocator, base_path, io);
     defer app.deinit();
 
-    // "pasta" vem primeiro (diretórios antes de arquivos).
+    // "pasta" sorts first (directories before files).
     try std.testing.expectEqualStrings("pasta", app.entries[0].name);
     app.enter(io);
     try std.testing.expectEqualStrings("dentro.txt", app.entries[0].name);

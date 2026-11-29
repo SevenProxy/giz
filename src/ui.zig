@@ -1,8 +1,7 @@
-//! Renderização TUI.
+//! TUI rendering.
 //!
-//! Lição de memória: nenhuma linha é construída com `allocPrint`. Usamos
-//! `bufPrint` em buffers locais e escrevemos direto no `Io.Writer` bufferizado.
-//! Assim, cada frame custa zero alocações — só some bytes no buffer de saída.
+//! Lines are built with `bufPrint` into local buffers and written straight to
+//! the buffered `Io.Writer`, so each frame allocates nothing.
 
 const std = @import("std");
 
@@ -36,7 +35,7 @@ fn clear(w: *Io.Writer, row: usize) !void {
     try w.writeAll(clear_line);
 }
 
-/// Corta por pontos de código UTF-8, nunca no meio de um codepoint.
+/// Clips at UTF-8 code point boundaries, never inside a codepoint.
 fn writeClipped(w: *Io.Writer, text: []const u8, max_bytes: usize) !void {
     var i: usize = 0;
     var used: usize = 0;
@@ -88,9 +87,9 @@ pub fn render(w: *Io.Writer, app: *const App, rows: usize, cols: usize) !void {
     const separator_row = list_rows + 2;
     const preview_start = separator_row + 1;
 
-    try w.writeAll("\x1b[?25l"); // esconde cursor
+    try w.writeAll("\x1b[?25l"); // hide cursor
 
-    // Cabeçalho
+    // Header
     try clear(w, 1);
     try goto(w, 1, 1);
     try w.writeAll(bold ++ inverse ++ " giz " ++ reset ++ " ");
@@ -105,7 +104,7 @@ pub fn render(w: *Io.Writer, app: *const App, rows: usize, cols: usize) !void {
     try w.writeAll(count);
     try w.writeAll(reset);
 
-    // Listagem
+    // Listing
     const first = app.top;
     const last = @min(app.entries.len, first + list_rows);
     var row: usize = 2;
@@ -150,12 +149,12 @@ pub fn render(w: *Io.Writer, app: *const App, rows: usize, cols: usize) !void {
         try w.writeAll(dim ++ empty_msg ++ reset);
     }
 
-    // Linhas vazias abaixo da listagem (evita restos de frames anteriores).
+    // Clear rows below the listing to avoid leftovers from earlier frames.
     while (row <= list_rows + 1) : (row += 1) try clear(w, row);
 
     try writeRule(w, separator_row, "preview", cols);
 
-    // Preview: uma linha do arquivo por linha disponível.
+    // Preview: one file line per available screen row.
     var lines = std.mem.splitScalar(u8, app.preview(), '\n');
     var p_row = preview_start;
     while (p_row < rows) : (p_row += 1) {
@@ -167,7 +166,7 @@ pub fn render(w: *Io.Writer, app: *const App, rows: usize, cols: usize) !void {
         }
     }
 
-    // Barra de status na última linha.
+    // Status bar on the last row.
     var pos_buf: [32]u8 = undefined;
     const pos = formatPosition(&pos_buf, app.selected, app.entries.len);
     try clear(w, rows);
@@ -182,7 +181,7 @@ pub fn render(w: *Io.Writer, app: *const App, rows: usize, cols: usize) !void {
 test "writeClipped respeita o limite sem quebrar UTF-8" {
     var buf: [64]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try writeClipped(&w, "aé_b", 2); // 'é' tem 2 bytes; não cabe após 'a'
+    try writeClipped(&w, "aé_b", 2); // 'é' is two bytes, so it does not fit after 'a'
     try std.testing.expectEqualStrings("a", buf[0..w.end]);
 
     var w2 = std.Io.Writer.fixed(&buf);

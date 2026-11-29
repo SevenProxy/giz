@@ -1,4 +1,4 @@
-//! Biblioteca `giz`: módulos reexportados para os testes e consumidores.
+//! `giz` library: modules re-exported for tests and consumers.
 
 pub const filesystem = @import("filesystem.zig");
 pub const terminal = @import("terminal.zig");
@@ -6,7 +6,7 @@ pub const app = @import("app.zig");
 pub const ui = @import("ui.zig");
 
 test {
-    // Importar dentro de um bloco `test` inclui os testes desses arquivos.
+    // Importing inside a `test` block pulls in those files' tests.
     _ = filesystem;
     _ = terminal;
     _ = app;

@@ -1,9 +1,8 @@
-//! Terminal: modo raw, leitura de teclas e tamanho da janela.
+//! Terminal: raw mode, key reading, and window size.
 //!
-//! Lição de memória: nada aqui usa heap. `RawMode` guarda só o estado antigo
-//! do terminal na stack, e `Input` tem um buffer fixo que o próprio leitor
-//! usa. Isso é possível porque o tamanho máximo de uma sequência de tecla é
-//! conhecido (poucos bytes) — não há motivo para alocar.
+//! Nothing here uses the heap. `RawMode` stores the previous terminal state
+//! on the stack, and `Input` has a fixed buffer used by its reader. Key
+//! sequences are bounded, so there is no reason to allocate.
 
 const std = @import("std");
 
@@ -17,16 +16,16 @@ pub const RawMode = struct {
         const saved = try std.posix.tcgetattr(fd);
         var raw = saved;
 
-        // Sem ICANON o read devolve byte a byte; sem ECHO o terminal não
-        // repete o que digitamos; sem ISIG o Ctrl-C chega como byte 0x03.
+        // Without ICANON reads return byte by byte; without ECHO input is not
+        // repeated; without ISIG Ctrl-C arrives as byte 0x03.
         raw.lflag.ICANON = false;
         raw.lflag.ECHO = false;
         raw.lflag.ISIG = false;
         raw.lflag.IEXTEN = false;
         raw.iflag.IXON = false;
 
-        // VMIN=0 + VTIME=1: cada read espera no máximo 100 ms. Isso permite
-        // distinguir ESC sozinho de ESC[A (seta) sem threads nem timers.
+        // VMIN=0 + VTIME=1: each read waits at most 100 ms, enough to tell a
+        // lone ESC from ESC[A without threads or timers.
         raw.cc[@intFromEnum(std.posix.V.MIN)] = 0;
         raw.cc[@intFromEnum(std.posix.V.TIME)] = 1;
 
@@ -59,10 +58,9 @@ pub const Key = union(enum) {
 };
 
 pub const Input = struct {
-    // Importante: o `Io.File.Reader` guarda ponteiro para `buffer` e a
-    // vtable faz @fieldParentPtr de volta para ele. Portanto este struct
-    // NÃO pode ser copiado depois de `init` — o chamador deve mantê-lo fixo
-    // (declarar `var input` e chamar `input.init(...)`).
+    // `Io.File.Reader` points at `buffer` and recovers this struct via
+    // `@fieldParentPtr`. Do not copy the value after `init`: declare
+    // `var input` and call `input.init(...)` in place.
     file_reader: Io.File.Reader,
     buffer: [64]u8 = undefined,
 
@@ -88,8 +86,8 @@ pub const Input = struct {
 
             if (first != 0x1b) return classify(first);
 
-            // ESC pode ser uma tecla sozinha ou o começo de uma sequência.
-            // Esperamos no máximo um tick de 100 ms pelo próximo byte.
+            // ESC can be a key on its own or the start of a sequence; wait
+            // at most one 100 ms tick for the next byte.
             if (!try self.fillOnce()) return .escape;
             var second = try reader.takeByte();
             if (second == 'O') second = '[';
@@ -103,7 +101,7 @@ pub const Input = struct {
                     param = @min(param * 10 + (b - '0'), 999);
                     continue;
                 }
-                if (b == ';') continue; // modificadores (Ctrl/Alt) ignorados
+                if (b == ';') continue; // skip Ctrl/Alt modifiers
 
                 return switch (b) {
                     'A' => .up,
