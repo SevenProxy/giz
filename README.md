@@ -1,113 +1,113 @@
 # giz
 
-Um explorador de arquivos de terminal (estilo yazi, bem minimalista) escrito em
-Zig 0.16 para servir como laboratório de **alocação e lifetimes**.
+A minimalist yazi-style terminal file explorer written in Zig 0.16, built as a
+lab for **allocation and lifetimes**.
 
-## Uso
+## Usage
 
 ```sh
 zig build
-./zig-out/bin/giz          # abre o diretório atual
-./zig-out/bin/giz /tmp     # abre um caminho específico
-zig build run -- /tmp      # compila e roda
-zig build test             # testes (com detecção de vazamento)
+./zig-out/bin/giz          # open the current directory
+./zig-out/bin/giz /tmp     # open a specific path
+zig build run -- /tmp      # build and run
+zig build test             # run tests (with leak detection)
 ```
 
-Teclas: `↑↓` navega, `Enter` entra no diretório, `Backspace` sobe, `PgUp/PgDn`
-pula páginas, `q` ou `Ctrl-C` sai. O painel inferior mostra os primeiros bytes
-do arquivo selecionado.
+Keys: `↑↓` move, `Enter` opens a directory, `Backspace` goes up, `PgUp/PgDn`
+jump pages, `q` or `Ctrl-C` quits. The lower panel shows the first bytes of the
+selected file.
 
-## Estrutura
+## Layout
 
-| Arquivo | Papel |
+| File | Role |
 | --- | --- |
-| `src/filesystem.zig` | listagem, metadata, ordenação, formatação de tamanho |
-| `src/app.zig` | estado da navegação e donos da memória |
-| `src/terminal.zig` | modo raw, parser de teclas, tamanho da janela |
-| `src/ui.zig` | desenho na tela, sem alocação por frame |
-| `src/main.zig` | liga os módulos e controla o loop |
+| `src/filesystem.zig` | listing, metadata, sorting, size formatting |
+| `src/app.zig` | navigation state and memory owners |
+| `src/terminal.zig` | raw mode, key parser, window size |
+| `src/ui.zig` | screen rendering, no per-frame allocation |
+| `src/main.zig` | wires the modules together and drives the loop |
 
-## Gerenciamento de memória: o ponto central
+## Memory management: the core idea
 
-Em Rust o compilador te obriga a provar quem possui cada valor. Em Zig não
-existe borrow checker nem GC: **quem aloca, libera**. A vantagem é que isso é
-explícito e previsível; o custo é que você precisa desenhar os donos.
+In Rust the compiler makes you prove who owns each value. Zig has no borrow
+checker and no GC: **whoever allocates, frees**. The upside is that ownership is
+explicit and predictable; the cost is that you have to design the owners
+yourself.
 
-A regra que guiou o projeto: *junte coisas que morrem juntas no mesmo
+The rule that guided this project: *put things that die together in the same
 allocator*.
 
-| Recurso | Dono | Vida |
+| Resource | Owner | Lifetime |
 | --- | --- | --- |
-| argumentos da CLI | `init.arena` | até o processo sair |
-| nomes/metadados da listagem | `listing_arena` | até o próximo `reload` |
-| path atual | `path_buf` (array fixo) | enquanto o `App` existe |
-| status e preview | buffers fixos | enquanto o `App` existe |
-| buffer de leitura do teclado | `Input.buffer` | enquanto o `Input` existe |
-| buffer de escrita na tela | `out_buf` em `main` | enquanto o loop roda |
+| CLI arguments | `init.arena` | until the process exits |
+| listing names/metadata | `listing_arena` | until the next `reload` |
+| current path | `path_buf` (fixed array) | while `App` exists |
+| status and preview | fixed buffers | while `App` exists |
+| keyboard read buffer | `Input.buffer` | while `Input` exists |
+| screen write buffer | `out_buf` in `main` | while the loop runs |
 
-### Por que uma arena para a listagem
+### Why an arena for the listing
 
-`filesystem.list` recebe um `Allocator` e coloca **tudo** nele: cada `name`
-copiado (`arena.dupe`) e cada entrada do `ArrayList`. Isso funciona porque o
-diretório inteiro é um lote com um único tempo de vida: quando você navega, o
-lote antigo inteiro morre junto.
+`filesystem.list` takes an `Allocator` and puts **everything** in it: each
+copied `name` (`arena.dupe`) and each `ArrayList` entry. This works because the
+whole directory is one batch with a single lifetime: when you navigate away,
+the entire old batch dies at once.
 
-Dois detalhes importantes:
+Two details matter:
 
-1. `Dir.Iterator.next()` devolve um `Entry.name` que é **empréstimo** do buffer
-   interno do iterador e é invalidado no próximo `next()`. É o mesmo problema
-   que um `&str` em Rust apontando para um buffer reutilizado. Copiar para a
-   arena é o que transforma esse empréstimo em dado estável.
-2. `App.reload` chama `arena.reset(.retain_capacity)`. Isso libera tudo de uma
-   vez mas mantém o bloco grande alocado para reutilizar na próxima listagem —
-   análogo a `Vec::clear()` mantendo `capacity`, só que para vários objetos ao
-   mesmo tempo.
+1. `Dir.Iterator.next()` returns an `Entry.name` that **borrows** the iterator's
+   internal buffer and is invalidated by the next `next()`. It is the same
+   problem as a `&str` in Rust pointing at a reused buffer. Copying it into the
+   arena is what turns that loan into stable data.
+2. `App.reload` calls `arena.reset(.retain_capacity)`. It frees everything at
+   once but keeps the large block allocated for the next listing — analogous to
+   `Vec::clear()` keeping its `capacity`, but for many objects at the same time.
 
-Repare que `list` devolve só `.items` (um slice) e descarta o `ArrayList`. Com
-um allocator normal isso seria um vazamento de capacidade; com arena é
-intencional: o free individual é um no-op, a arena é a única dona.
+Notice that `list` returns only `.items` (a slice) and drops the `ArrayList`.
+With a normal allocator that would leak the capacity; with an arena it is
+intentional: individual frees are no-ops, the arena is the only owner.
 
-### Por que buffers fixos no resto
+### Why fixed buffers everywhere else
 
-Path, status, preview e linhas da interface têm tamanho máximo conhecido.
-`std.fmt.bufPrint` escreve nesses buffers e devolve uma fatia deles: zero
-alocações por frame, zero fragmentação, zero chamadas de `free`. O `ui.render`
-nunca chama `allocPrint`.
+Paths, status, preview, and interface lines have known maximum sizes.
+`std.fmt.bufPrint` writes into those buffers and returns a slice of them: zero
+allocations per frame, zero fragmentation, zero `free` calls. `ui.render` never
+calls `allocPrint`.
 
-### Structs que apontam para si mesmas
+### Structs that point at themselves
 
-`std.Io.File.Reader` e `std.Io.File.Writer` guardam um ponteiro para o próprio
-buffer e a vtable usa `@fieldParentPtr` para voltar ao struct. Consequência:
-**não copie esses structs depois de inicializados**. Por isso `Input.init` é um
-método que recebe `*Input` e o chamador faz `var input: Input = undefined;
-input.init(...)`. O mesmo vale para `var out = file.writer(...)` em `main`.
+`std.Io.File.Reader` and `std.Io.File.Writer` store a pointer to their own
+buffer, and the vtable uses `@fieldParentPtr` to recover the struct. The
+consequence: **do not copy these structs after initialization**. That is why
+`Input.init` is a method taking `*Input` and the caller writes
+`var input: Input = undefined; input.init(...)`. The same applies to
+`var out = file.writer(...)` in `main`.
 
-### Erros e limpeza
+### Errors and cleanup
 
-Zig não tem `Drop`. A limpeza é escrita com `defer`/`errdefer` ao lado da
-aquisição: `defer dir.close(io)`, `defer app.deinit()`, `defer raw.exit()`.
-`try` propaga o erro e os `defer` rodam na ordem inversa. Os testes usam
-`std.testing.allocator`, que falha se qualquer byte alocado não for liberado.
+Zig has no `Drop`. Cleanup is written next to acquisition with `defer`/
+`errdefer`: `defer dir.close(io)`, `defer app.deinit()`, `defer raw.exit()`.
+`try` propagates errors and the `defer`s run in reverse order. Tests use
+`std.testing.allocator`, which fails if any allocated byte is not released.
 
-### Comparando com o que você já sabe de Rust
+### Compared to what you already know from Rust
 
-- `[]const u8` em Zig é só `(ponteiro, tamanho)` — não carrega lifetime.
-  Você tem que garantir que o dono viva mais que a fatia (foi o que o `dupe`
-  resolveu).
-- `ArenaAllocator` ≈ um arena crate/`bumpalo`: alocação barata, liberação em
-  bloco, sem free individual.
-- `Allocator` explícito ≈ trocar o allocator global do Rust por parâmetro em
-  cada função que aloca.
-- `error` sets são como `Result<T, E>` com o tipo `E` fixado na assinatura;
-  `catch` é o `match`/`unwrap_or_else`.
+- `[]const u8` in Zig is just `(pointer, length)` — it carries no lifetime.
+  You must ensure the owner outlives the slice (which is what `dupe` solves).
+- `ArenaAllocator` ≈ an arena crate/`bumpalo`: cheap allocation, bulk release,
+  no individual frees.
+- An explicit `Allocator` ≈ replacing Rust's global allocator with a parameter
+  on every function that allocates.
+- `error` sets are like `Result<T, E>` with `E` fixed in the signature;
+  `catch` is `match`/`unwrap_or_else`.
 
-### Exercícios para praticar
+### Exercises
 
-1. Troque `listing_arena` por `init.gpa` sem liberar as entradas e rode
-   `zig build test`: o testing allocator acusa o vazamento.
-2. Remova o `arena.dupe` em `filesystem.list` e navegue: os nomes ficam
-   corrompidos porque o buffer do iterador foi reutilizado.
-3. Troque `.retain_capacity` por `.free_all` no `reload` e observe o custo de
-   syscall em navegações repetidas.
-4. Troque um `bufPrint` do `ui` por `allocPrint` sem liberar: o teste de frame
-   vai mostrar a diferença de alocação.
+1. Replace `listing_arena` with `init.gpa` without freeing the entries and run
+   `zig build test`: the testing allocator reports the leak.
+2. Remove `arena.dupe` in `filesystem.list` and navigate: names get corrupted
+   because the iterator buffer is reused.
+3. Replace `.retain_capacity` with `.free_all` in `reload` and observe the
+   syscall cost of repeated navigation.
+4. Replace a `bufPrint` in `ui` with `allocPrint` without freeing it: the frame
+   test shows the allocation difference.
